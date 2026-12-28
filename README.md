@@ -20,7 +20,7 @@ Both builds ran the demo circuit in Chrome at 1366 × 768. The driving captures 
 
 - **Solo** lets you learn a circuit and chase your best time.
 - **Street race** puts seven AI rivals on the grid. Draft, drift and use nitro to overtake. A nitro knockout takes a car out for five seconds.
-- **Online** lets you invite a friend. Live rooms depend on a WebSocket connection. Use a challenge link if the room is unavailable.
+- **Online** opens a private 1v1 race adapted from [GitGP multiplayer](https://github.com/handotdev/git-gp/commit/fcc828f). Choose a profile or **Race demo track**, copy the link and have Blue join. Red starts when both are ready. Both cars share the track and can make contact. Choose a rematch at the finish. A hard nitro hit knocks the other driver out for five seconds, followed by one second of protection. Press **E** or use **Race menu → Effects** to toggle both cars’ smoke, trails and boost graphics on your screen.
 
 The desktop menu runs a demo driver with a mouse-controlled camera. Small screens use a prerecorded preview.
 

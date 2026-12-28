@@ -5,6 +5,8 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
+    { "source": "/race/join", "destination": "/index.html" },
+    { "source": "/race/join/", "destination": "/index.html" },
     {
       "source": "/_gp-pitwall/static/:path(.*)",
       "destination": "https://us-assets.i.posthog.com/static/:path"
@@ -21,6 +23,7 @@
     { "source": "/:username([A-Za-z0-9][A-Za-z0-9-]{0,38})/", "destination": "/index.html" }
   ],
   "functions": {
+    "api/arena.js": { "maxDuration": 30 },
     "api/calendar.js": { "maxDuration": 15 },
     "api/record.js": { "maxDuration": 25 },
     "api/room.js": { "maxDuration": 300 }

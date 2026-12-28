@@ -1,6 +1,6 @@
 import { clamp } from './calendar.ts'
 import type { Course } from './course.ts'
-import { bodyYaw, railLimit, start, pilot, tick, HZ, perfectWindow, type Car } from './drive.ts'
+import { knockdown, bodyYaw, railLimit, start, pilot, tick, HZ, perfectWindow, type Car } from './drive.ts'
 
 const colors = ['#00edff', '#ff3578', '#ff951a', '#93ff35', '#ab78ff', '#fff9df', '#148aff']
 const names = ['K. RAY', 'M. SILVA', 'J. PARK', 'V. SOL', 'D. CHEN', 'E. VALE', 'R. FOX']
@@ -149,18 +149,8 @@ export function contact(a: Car, b: Car, length: number, knockdowns = true, moder
     const attacker = intoA >= intoB ? a : b,
       victim = attacker === a ? b : a
     if (attacker.nitroActive) {
-      victim.wreckSpeed = Math.max(0, victim.v * 0.48 + attacker.v * 0.52)
-      victim.wreckAt = victim.bumpAt = victim.ticks
-      victim.respawnAt = victim.ticks + 5 * HZ
-      victim.bumpSide = (attacker === a ? -1 : 1) * ny
-      victim.bumpEnd = (attacker === a ? -1 : 1) * nx
-      victim.hits++
-      victim.bumpPower = modern ? clamp(closing / 28, 0.36, 1) : 1
-      victim.v = victim.side = victim.slip = victim.boost = victim.charge = victim.hit = victim.impact = 0
-      victim.nitroActive = victim.perfect = victim.onRail = false
-      attacker.knockdowns++
-      attacker.scoredAt = attacker.ticks
-      attacker.v *= 0.965
+      const sign = attacker === a ? 1 : -1
+      knockdown(attacker, victim, sign * nx, sign * ny, closing, modern)
       return
     }
   }

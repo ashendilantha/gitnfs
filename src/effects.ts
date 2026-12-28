@@ -1,3 +1,4 @@
+import type { Strike } from './prediction.ts'
 import * as T from 'three'
 import { clamp, rnd, smooth } from './calendar.ts'
 import { offset, type Course } from './course.ts'
@@ -127,7 +128,7 @@ function residue(npc: boolean) {
   rubber.renderOrder = 1
   group.add(smoke, rubber)
   const random = Array.from({ length: drops * 6 }, (_, i) => rnd(i * 139 + 8917))
-  function update(t: Course, c: Car, h: number, trace?: Trace) {
+  function update(t: Course, c: Car, h: number, trace?: Trace, strike?: Strike) {
     pointMat.uniforms.height.value = h
     let written = 0,
       skid = false
@@ -214,6 +215,23 @@ function residue(npc: boolean) {
           params.setXYZW(written, 0.018 + random[ri + 4] * 0.094 * car.impact, hot, 2, age)
           written++
         }
+      }
+    }
+    if (strike && strike.power > 0.34 && strike.age < 0.31) {
+      // The point of contact is usually behind a wheel or a wing from both
+      // chase cameras. Let a few particles clear the tyre and trail in the
+      // slipstream. Keep the depth test so they never draw through a car.
+      for (let j = 0; j < 19 * strike.power && written < drops; j++) {
+        const k = j * 6
+        const age = strike.age + random[k] * 0.014
+        const hot = smooth(0.17 + random[k + 1] * 0.14, 0.068, age)
+        const cp = offset(
+          t.at(strike.s + age * (strike.speed * (0.54 + random[k + 2] * 0.45) - random[k + 3] * 4.1)),
+          strike.u + age * (random[k + 4] - 0.5) * 7.85,
+          0.41 + age * (1.7 + random[k + 5] * 7.5) - 6.2 * age * age,
+        )
+        pos.setXYZ(written, cp.x, cp.y, cp.z)
+        params.setXYZ(written++, 0.059 + random[k + 1] * 0.057, hot, 2)
       }
     }
     cloud.setDrawRange(0, written)

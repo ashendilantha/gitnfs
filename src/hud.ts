@@ -1,3 +1,4 @@
+import { blueCar, redCar, colorFor } from './livery.ts'
 import { circuitName, trackLabel, TODAYS_RECORD } from './labels.ts'
 import { boundaries, gear } from './sound.ts'
 import { GO } from './grid.ts'
@@ -62,6 +63,15 @@ export type Status = {
   ghostName?: string
   recordTime?: number
   live?: boolean
+  friend?: {
+    seat: 0 | 1
+    lead: number
+    gapMs?: number
+    hidden: boolean
+    warning: string
+    waiting: boolean
+    cover: number
+  }
   badge?: string
   history?: Replay
   reduced: boolean
@@ -380,9 +390,10 @@ export class Hud {
     field.push(...this.world.pack)
     if (!field.length && (st.ghost || st.gap !== undefined))
       field.push({
-        name: st.ghostName || 'GHOST',
+        name: st.friend ? colorFor(1 - st.friend.seat).toUpperCase() : st.ghostName || 'GHOST',
+        u: st.ghost?.u,
         s: st.ghost?.s ?? -Infinity,
-        color: '#ff397f',
+        color: st.friend ? (st.friend.seat ? redCar : blueCar) : '#ff397f',
         delta: -(st.gap ?? 0),
       })
     const timeLabel =
@@ -436,9 +447,18 @@ export class Hud {
     this.plate(-5, 55, 181 * clamp(st.practice?.progress ?? c.s / t.length), 3, blue)
     g.restore()
     if (field.length) {
-      const player = { name: st.view === 'watch' ? 'REPLAY' : 'YOU', delta: 0, color: yellow, s: c.s }
+      const player = {
+        name: st.friend
+          ? colorFor(st.friend.seat).toUpperCase() + ' · YOU'
+          : st.view === 'watch'
+            ? 'REPLAY'
+            : 'YOU',
+        delta: 0,
+        color: yellow,
+        s: c.s,
+      }
       const rows = [player, ...field].sort((a, b) =>
-        this.world.pack.length ? b.s - a.s || a.delta - b.delta : a.delta - b.delta,
+        this.world.pack.length || st.friend ? b.s - a.s || a.delta - b.delta : a.delta - b.delta,
       )
       const rank = rows.indexOf(player) + 1
       g.save()
@@ -1087,7 +1107,14 @@ export class Hud {
     const race = st.view === 'race' || st.view === 'watch'
     const intro = st.intro,
       out = st.outro
-    if (race && !c.respawnAt && c.ticks - c.scoredAt > 48 && !st.reduced && world.art !== 'Original')
+    if (
+      race &&
+      !c.respawnAt &&
+      c.ticks - c.scoredAt > 48 &&
+      !st.reduced &&
+      world.showEffects &&
+      world.art !== 'Original'
+    )
       drawInk(g, world, st, W, H)
     const cover = race && !out && intro < 0.46 ? st.origin : undefined
     // Fade the grid and labels onto the page. A translucent wash over
@@ -1154,7 +1181,7 @@ export class Hud {
         red,
       )
     }
-    if (race && intro >= GO && out < 0.45 && !(out && c.finish)) {
+    if (!st.friend?.hidden && race && intro >= GO && out < 0.45 && !(out && c.finish)) {
       g.globalAlpha = smooth(0.45, 0.15, out)
       if (!c.respawnAt && c.ticks - c.scoredAt > 62) this.timing(st)
       const portrait = W / H <= 1.1
@@ -1330,6 +1357,50 @@ export class Hud {
         900,
       )
       g.restore()
+    }
+    const hidden = st.friend?.hidden
+    if (st.friend && race) {
+      g.globalAlpha = 1
+      const { seat, warning, waiting } = st.friend
+      if (intro > 5.2 && intro < GO) {
+        const p = offset(t.at(c.s), c.u, 1.87, -0.5)
+        const anchor = new Vector3(p.x, p.y, p.z).project(world.camera)
+        const x = clamp((W * (anchor.x + 1)) / 2, 48, W - 48),
+          y = clamp((H * (1 - anchor.y)) / 2 - 10, 76, H - 45)
+        g.globalAlpha = smooth(5.2, 5.62, intro)
+        const colour = seat ? blueCar : '#cf3213'
+        rounded(g, x - 26, y - 14, 52, 28, 6, colour)
+        g.beginPath()
+        g.moveTo(x - 6, y + 13)
+        g.lineTo(x, y + 20)
+        g.lineTo(x + 6, y + 13)
+        g.fillStyle = colour
+        g.fill()
+        this.text('YOU', x, y, 13, light, 'center', sans, 600)
+      }
+      if (st.friend.cover) {
+        // Beyond the last trustworthy frame the road and the old order
+        // can both be wrong. Only the disconnected seat sees this.
+        const fade = st.friend.cover
+        g.globalAlpha = fade
+        g.fillStyle = '#091f1d'
+        g.fillRect(0, 0, W, H)
+        g.globalAlpha = smooth(0.24, 1, fade)
+        const x = W / 2,
+          y = H / 2
+        rounded(g, x - 30, y - 58, 60, 28, 6, seat ? blueCar : '#cf3213')
+        this.text(colorFor(seat), x, y - 44, 15, light, 'center', sans, 600)
+        this.text('Reconnecting…', x, y + 3, 24, paper, 'center', sans, 600)
+        this.text('Your seat is reserved.', x, y + 34, 15, '#b6c5c1', 'center', sans, 500)
+      } else if (warning || waiting) {
+        g.globalAlpha = 1
+        const text = warning || 'Finished. Waiting for your friend…'
+        const width = Math.min(W - 24, text.length * 8 + 32)
+        const underMap = !hidden && intro >= GO && W / H <= 1.1 ? this.mapBox[1] + this.mapBox[3] + 22 : 0
+        const y = Math.max(90, H * 0.25, underMap)
+        rounded(g, (W - width) / 2, y, width, 32, 6, navy)
+        this.text(text, W / 2, y + 16, 13, warning ? acid : light, 'center', sans, 600, width - 12)
+      }
     }
     if (st.capture && race && intro > 1.65 && intro < GO) {
       const w = W < 800 ? 155 : 192

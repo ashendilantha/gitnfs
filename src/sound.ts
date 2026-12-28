@@ -1,3 +1,4 @@
+import type { Strike } from './prediction.ts'
 import { clamp, mix, rnd, smooth } from './calendar.ts'
 import { GO, LIGHT_ONE, LIGHT_STEP } from './grid.ts'
 import { BOOST_CHARGE, type Car } from './drive.ts'
@@ -50,6 +51,9 @@ export type AudioState = {
   music: boolean
   warmup?: { seconds: number; throttle: boolean }
   score?: number
+  strike?: Strike
+  rubbing?: number
+  rival?: Car
 }
 export class Synth {
   ctx: BaseAudioContext
@@ -65,6 +69,8 @@ export class Synth {
   band: BiquadFilterNode
   song: GainNode
   impact: AudioBuffer
+  private struck?: Strike
+  private other?: { motor: Tone; pan: AudioParam; rubber: GainNode; grit: BiquadFilterNode }
   echo: DelayNode
   loops = new Map<string, { source: AudioBufferSourceNode; level: GainNode }>()
   rivals: { source: AudioBufferSourceNode; level: GainNode; pan: StereoPannerNode }[] = []
@@ -280,9 +286,87 @@ export class Synth {
       if (i % 8 === 3) echo(root * 12, 0.046, 0.85, -0.63)
     }
   }
+  private pass(c: Car, other: Car | undefined, t: number, rubbing = 0) {
+    if (!other || other.finish || c.finish || Math.abs(other.s - c.s) > 54) {
+      if (this.other) {
+        set(this.other.motor.gain, 0, t, 0.045)
+        set(this.other.rubber.gain, 0, t, 0.024)
+      }
+      return
+    }
+    // The other engine sits lower in the mix and crosses the stereo
+    // field with the passing car. One quiet oscillator, only for live
+    // races. Never start a second copy of the solo soundscape.
+    if (!this.other) {
+      const p = this.ctx.createStereoPanner()
+      p.connect(this.engine)
+      const filterNode = filter(this.ctx, p, 'lowpass', 1700, 0.64)
+      // A soft, moving band of rubber noise can last through several
+      // loaded ticks. One continuous source keeps it free of repeated attacks.
+      const rubber = gain(this.ctx, p)
+      const grit = filter(this.ctx, rubber, 'bandpass', 2400, 1.45)
+      const source = this.ctx.createBufferSource()
+      source.buffer = this.impact
+      source.loop = true
+      source.connect(grit)
+      source.start(0, 0.53)
+      this.other = {
+        pan: p.pan,
+        rubber,
+        grit,
+        motor: wave(
+          this.ctx,
+          filterNode,
+          [0.42, 0.68, 0.46, 0.12, 0.52, 0.24, 0.08, 0.15, 0.2, 0.11, 0.05, 0.096],
+        ),
+      }
+    }
+    const g = gear(other.v),
+      km = Math.abs(other.v) * 3.6
+    const rpm = clamp((km - boundaries[g - 1]) / (boundaries[g] - boundaries[g - 1]))
+    const side = other.u - c.u,
+      gap = other.s - c.s
+    const d = Math.hypot(gap, side)
+    const shift = clamp(((c.v - other.v) * gap) / (4 + d), -32, 32)
+    const pitch = mix(g === 1 ? 40 : 85, 126, rpm) * (1 + shift / 342)
+    const volume =
+      ((0.068 + 0.068 * clamp(other.accel / 10 + 0.32) + 0.025 * clamp(other.boost)) * smooth(54, 2, d)) /
+      (1 + d * 0.046)
+    set(this.other.pan, clamp(side / (2 + Math.abs(gap) * 0.44), -0.89, 0.89), t, 0.047)
+    set(this.other.motor.hz, pitch, t, 0.045)
+    set(this.other.motor.gain, volume, t, 0.049)
+    const slip = clamp(Math.hypot(other.v - c.v, other.side - c.side) / 10)
+    const pressure = clamp(rubbing * 1.5) * smooth(9, 5, d)
+    const level = (0.145 + 0.14 * clamp(km / 200) + 0.235 * slip) * pressure
+    if (pressure)
+      set(this.other.grit.frequency, 1690 + 1600 * slip + 270 * Math.sin(c.dist * 1.73), t, 0.018)
+    set(this.other.rubber.gain, level, t, level > 0 ? 0.013 : 0.03)
+  }
   update(state: AudioState, t = this.ctx.currentTime) {
     const { intro, outro, c, on, music } = state
     const last = this.last
+    const strike = state.strike
+    if (on && strike && strike !== this.struck && strike.age < 0.12) {
+      const { pan, power, scrub } = strike
+      const p = pan * 0.67
+      // Short rubber scrub and a lower suspension knock. Deliberately
+      // drier and shorter than a hit against the Armco.
+      const across = Math.abs(pan)
+      const rasp = clamp(scrub / 7)
+      this.hit(t, 2860, 0.63 * power, 0.08 + 0.06 * rasp, 'noise', 495 + 428 * across, p)
+      this.hit(
+        t,
+        143 + 65 * across - 19 * power,
+        0.73 * power,
+        0.24 - 0.053 * across,
+        'triangle',
+        46,
+        p * 0.73,
+      )
+      this.hit(t + 0.008, 858 + 327 * rasp, 0.45 * power, 0.18 + 0.16 * rasp, 'noise', 426, p)
+      this.hit(t + 0.012, 389, 0.17 * power, 0.125, 'sine', 236, p)
+    }
+    this.struck = strike
     if (!on) {
       for (const key of this.voices.keys()) this.fadeFx(key, t)
       this.sliding = false
@@ -290,6 +374,7 @@ export class Synth {
       last.on = false
       return
     }
+    this.pass(c, intro >= GO ? state.rival : undefined, t, state.rubbing)
     const g = gear(c.v),
       km = Math.abs(c.v) * 3.6,
       u = clamp((km - boundaries[g - 1]) / (boundaries[g] - boundaries[g - 1]))
@@ -474,9 +559,40 @@ export class Synth {
   }
 }
 let audio: AudioContext | undefined, motor: Synth | undefined
-export function startAudio() {
+// The first synchronous device open can stall a live race on both screens.
+// Chromium can build the graph silently and attach the default output
+// asynchronously. Only do this on the driver's own Sound on action.
+function openLiveAudio() {
+  if (!('setSinkId' in AudioContext.prototype)) return false
+  const options = { latencyHint: 'interactive', sinkId: { type: 'none' } } as const
+  let ctx: AudioContext | undefined
+  try {
+    const output = new AudioContext(options) as AudioContext & { setSinkId(id: string): Promise<void> }
+    ctx = output
+    const device = output.setSinkId('')
+    audio = output
+    device
+      .then(() => {
+        if (audio !== output) return
+        motor = new Synth(output)
+        if (output.state === 'suspended') output.resume().catch(() => {})
+      })
+      .catch(() => {
+        if (audio !== output) return
+        output.close().catch(() => {})
+        audio = undefined
+        startAudio()
+      })
+    return true
+  } catch {
+    ctx?.close().catch(() => {})
+    return false
+  }
+}
+export function startAudio(live = false) {
   try {
     if (!audio) {
+      if (live && openLiveAudio()) return
       audio = new AudioContext()
       motor = new Synth(audio)
     }

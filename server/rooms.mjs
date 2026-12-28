@@ -1,3 +1,5 @@
+import { invite } from './invite.mjs'
+import { acceptsSocket } from './hosting.mjs'
 import { WebSocketServer, WebSocket } from 'ws'
 import { randomBytes, randomInt } from 'node:crypto'
 // A room exists only while the host is connected. All durable race data
@@ -27,7 +29,7 @@ export function validFrame(f) {
     Math.abs(f[8] ?? 0) < 3
   )
 }
-export function installRooms(server) {
+export function installRooms(server, races) {
   const rooms = new Map(),
     bus = new WebSocketServer({
       noServer: true,
@@ -36,18 +38,12 @@ export function installRooms(server) {
       clientTracking: true,
     })
   server.on('upgrade', (req, sock, head) => {
+    if (races && req.url === '/api/race') return races.upgrade(req, sock, head)
     if (req.url?.split('?')[0] !== '/api/room') {
       sock.destroy()
       return
     }
-    let same = false
-    try {
-      const url = new URL(req.headers.origin)
-      same =
-        (url.host === req.headers.host && ['https:', 'http:'].includes(url.protocol)) ||
-        url.origin === process.env.GP_ALLOWED_ORIGIN
-    } catch {}
-    if (!same || bus.clients.size >= 512) {
+    if (!acceptsSocket(req.headers) || bus.clients.size >= 512) {
       sock.destroy()
       return
     }
@@ -110,7 +106,7 @@ export function installRooms(server) {
           r.users.push(s)
           index = 1
         } else {
-          const id = randomBytes(18).toString('hex')
+          const id = invite(randomBytes(18).toString('hex'))
           r = {
             users: [s],
             id,

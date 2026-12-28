@@ -143,7 +143,12 @@ export function mountCover(container: HTMLElement, run: Run, prepare: () => void
       input.blur()
     }
     try {
-      await run(button.dataset.do ?? 'profile', current, name)
+      const online = root.querySelector<HTMLInputElement>('.online input')!.checked
+      await run(
+        online && (personal || button === demo) ? 'friend' : (button.dataset.do ?? 'profile'),
+        current,
+        name,
+      )
     } catch (e) {
       if (!current()) return
       note.textContent = e instanceof Error ? e.message : 'Could not load the game. Try again.'

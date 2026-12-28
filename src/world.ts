@@ -1,3 +1,5 @@
+import type { Touch } from './contact.ts'
+import type { Strike } from './prediction.ts'
 import { wreckTravel } from './drive.ts'
 import { visibility } from './visibility.ts'
 import { architecture } from './architecture.ts'
@@ -44,6 +46,10 @@ export class World {
   chasing = true
   optics = true
   rearView = false
+  strike?: Strike
+  traffic?: { car: Car; trace: Trace; touch?: Touch | null }
+  showEffects = true
+  otherFX?: ReturnType<typeof effects>
   night = false
   private flushInstances = false
   track!: Course
@@ -165,7 +171,7 @@ export class World {
     const elapsedBoost = BOOST_DURATION - c.boost
     uniforms.impulse.value.set(
       c.s + elapsedBoost * 82,
-      reduced || this.rearView || outro
+      !this.showEffects || reduced || this.rearView || outro
         ? 0
         : art * smooth(0.06, 0.32, c.boost) * smooth(0, 0.09, elapsedBoost),
     )
@@ -223,10 +229,30 @@ export class World {
       light.sample(c.s, 3),
     )
     this.cars.race(t, c, f > 0.36 && !photo ? this.pack : [], this.renderer.domElement.height, reduced)
-    this.cars.drive(t, c, ghost, this.signal, this.high, reduced)
+    this.cars.drive(t, c, ghost, this.signal, this.high, reduced, this.traffic?.touch, this.traffic?.car)
     this.lens.ink.value = art * smooth(0.18, 0.93, f)
     this.fx.style.value.set(art, c.charge / BOOST_CHARGE, Math.floor(c.ticks / 9))
-    this.fx.update(t, c, this.renderer.domElement.height, f > 0.8 && !reduced && !photo, trace)
+    const enabled = this.showEffects && f > 0.8 && !reduced && !photo
+    this.fx.update(t, c, this.renderer.domElement.height, enabled, trace)
+    if (this.traffic && !this.otherFX) {
+      this.otherFX = effects(this.cars.solid)
+      this.scene.add(this.otherFX.group)
+    }
+    if (this.otherFX) {
+      const rival = this.traffic?.car
+      this.otherFX.style.value.set(
+        art,
+        (rival?.charge ?? 0) / BOOST_CHARGE,
+        Math.floor((rival?.ticks ?? 0) / 9),
+      )
+      this.otherFX.update(
+        t,
+        rival ?? c,
+        this.renderer.domElement.height,
+        enabled && !!rival && this.cars.ghost.visible,
+        this.traffic?.trace,
+      )
+    }
     direct(camera, c, t, this.W, this.H, intro, outro, reduced, compact, reduced ? 0 : art)
     if (art && !reduced && this.chasing && !this.rearView && intro >= 7.5 && !finishTime) {
       const kick = c.nitroActive
@@ -252,7 +278,7 @@ export class World {
       const lift = smooth(0, 0.84, age)
       const travel = wreckTravel(c, true)
       const target = strike
-        ? this.pack.find((r) => r.car.respawnAt && r.car.wreckAt === c.scoredAt)?.car
+        ? (this.traffic?.car ?? this.pack.find((r) => r.car.respawnAt && r.car.wreckAt === c.scoredAt)?.car)
         : undefined
       const impact = target ? t.at(target.s + wreckTravel(target, false)) : p
       const centre = target ? (target.u + c.u) * 0.5 : c.u
@@ -321,6 +347,12 @@ export class World {
   expose(c: Car, ghost?: Ghost, blur = 0) {
     const f = uniforms.morph.value
     const { renderer, scene, camera, track } = this
+    if (this.strike && blur > 0) {
+      const { age, power, pan } = this.strike
+      const kick = power * Math.exp(-age * 16) * Math.sin(55 * age)
+      camera.rotateZ(pan * kick * 0.029)
+      camera.rotateX(kick * (0.019 - 0.009 * Math.abs(pan)))
+    }
     const target = this.lens.prepare(
       renderer,
       camera,

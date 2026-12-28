@@ -5,11 +5,19 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { offset, type Course } from './course.ts'
 import { clamp, smooth } from './calendar.ts'
-import { bodyYaw, type Car } from './drive.ts'
+import { bodyYaw, HZ, type Car } from './drive.ts'
+import type { Touch } from './contact.ts'
 import { traceDistrict } from './reflections.ts'
 import { uniforms } from './sea.ts'
 
 export type Ghost = {
+  // A physical rival shares the model, never the recorded ghost material.
+  seat?: 0 | 1
+  accel?: number
+  hit?: number
+  slowYaw?: number
+  bump?: number
+  finish?: number
   yawOffset?: number
   chaseVisibility?: number
   s: number
@@ -93,8 +101,11 @@ export function createCars() {
     ghost = new T.Group(),
     playerRig = new T.Group(),
     ghostRig = new T.Group()
-  vehicle.add(playerRig, contact())
-  ghost.add(ghostRig)
+  const solid = new T.Group()
+  const shade = contact(),
+    otherShade = shade.clone()
+  vehicle.add(playerRig, shade)
+  ghost.add(ghostRig, solid, otherShade)
   const lamp = { value: 1 },
     lit = { value: new Float32Array(5) }
   const calendarGrid = { value: null as T.DataTexture | null },
@@ -110,26 +121,32 @@ export function createCars() {
     side: T.DoubleSide,
     envMapIntensity: 0.54,
   })
-  mat.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, {
-      lamp,
-      lit,
-      portal,
-      plane,
-      calendarGrid,
-      shine,
-      floods,
-      night: uniforms.night,
-    })
-    s.vertexShader =
-      'attribute vec3 surface;varying vec3 vSurf,body,paintPoint;\n' +
-      s.vertexShader.replace(
-        '#include <begin_vertex>',
-        '#include <begin_vertex>\nvSurf=surface;body=position;paintPoint=(modelMatrix*vec4(position,1.)).xyz;',
-      )
-    s.fragmentShader =
-      `
-      uniform float lamp,lit[5],shine,night;
+  const rivalMat = mat.clone()
+  const paint = { value: 0 },
+    rivalPaint = { value: 0 },
+    rivalLamp = { value: 1 }
+  function finishPaint(material: T.MeshStandardMaterial, lamp: { value: number }, team: { value: number }) {
+    material.onBeforeCompile = (s) => {
+      Object.assign(s.uniforms, {
+        lamp,
+        team,
+        lit,
+        portal,
+        plane,
+        calendarGrid,
+        shine,
+        floods,
+        night: uniforms.night,
+      })
+      s.vertexShader =
+        'attribute vec3 surface;varying vec3 vSurf,body,paintPoint;\n' +
+        s.vertexShader.replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\nvSurf=surface;body=position;paintPoint=(modelMatrix*vec4(position,1.)).xyz;',
+        )
+      s.fragmentShader =
+        `
+      uniform float lamp,lit[5],shine,night,team;
       uniform vec4 floods;
       uniform vec4 portal,plane;
       varying vec3 vSurf,body,paintPoint;
@@ -144,10 +161,17 @@ export function createCars() {
       }
       ${traceDistrict}
     ` +
-      s.fragmentShader
-        .replace(
-          '#include <roughnessmap_fragment>',
-          `
+        s.fragmentShader
+          .replace(
+            '#include <roughnessmap_fragment>',
+            `
+        // Swap only the enamel. Keep carbon, rain light, lettering, rim
+        // highlights, tyre texture and reflective clearcoat intact.
+        if(team>1.5 && vSurf.z<1.){
+          if(diffuseColor.r>.32&&diffuseColor.g<.22&&diffuseColor.b<.17)
+            diffuseColor.rgb=vec3(.014,.118,1.24)*(.68+diffuseColor.r*.36);
+          if(vSurf.z>.2&&vSurf.z<.3)diffuseColor.rgb=vec3(.18,1.,1.18);
+        }
         float roughnessFactor=vSurf.x;
         // The slick tyres pick up directional rubber wear. Fade the fine
         // structure as each groove goes below the size of a screen pixel.
@@ -162,14 +186,16 @@ export function createCars() {
           roughnessFactor+=-.06+pickup*.48;
         }
       `,
-        )
-        .replace('#include <metalnessmap_fragment>', 'float metalnessFactor=vSurf.y;')
-        .replace(
-          '#include <emissivemap_fragment>',
-          `
+          )
+          .replace('#include <metalnessmap_fragment>', 'float metalnessFactor=vSurf.y;')
+          .replace(
+            '#include <emissivemap_fragment>',
+            `
         totalEmissiveRadiance=diffuseColor.rgb*(vSurf.z>1.0?lamp:vSurf.z);
         float bright=step(.6,diffuseColor.r)*step(diffuseColor.g,.19);
         totalEmissiveRadiance+=bright*diffuseColor.rgb*vec3(.24,.065,.04);
+        if(team>1.5&&diffuseColor.b>.6&&diffuseColor.r<.19)
+          totalEmissiveRadiance+=diffuseColor.rgb*vec3(.05,.13,.36);
         if(lit[0]>0.0&&vSurf.x<.46){
           vec3 V=normalize(vViewPosition);
           vec3 rf=reflect(-V,normal);
@@ -184,10 +210,10 @@ export function createCars() {
           totalEmissiveRadiance+=vec3(1.,.028,.009)*glint+vec3(1.83,.48,.31)*foil;
         }
       `,
-        )
-        .replace(
-          '#include <opaque_fragment>',
-          `
+          )
+          .replace(
+            '#include <opaque_fragment>',
+            `
         if(shine>.1&&vSurf.x<.42&&vSurf.z<.2){
           vec3 viewDir=normalize(vViewPosition);
           vec3 ray=(vec4(reflect(-viewDir,normal),0.)*viewMatrix).xyz;
@@ -231,8 +257,11 @@ export function createCars() {
         }
         #include <opaque_fragment>
       `,
-        )
+          )
+    }
   }
+  finishPaint(mat, lamp, paint)
+  finishPaint(rivalMat, rivalLamp, rivalPaint)
   const ghostMat = new T.ShaderMaterial({
     transparent: true,
     depthWrite: true,
@@ -306,8 +335,11 @@ export function createCars() {
       p.castShadow = true
       p.receiveShadow = true
       q.renderOrder = 3
+      const live = p.clone()
+      live.material = rivalMat
       playerRig.add(p)
       ghostRig.add(q)
+      solid.add(live)
       const neutral = geo.clone(),
         col = neutral.getAttribute('color')
       for (let i = 0; i < col.count; i++) {
@@ -322,7 +354,14 @@ export function createCars() {
       }
     }
   })
-  const place = (track: Course, c: Ghost, obj: T.Group, rig: T.Group, accel: number) => {
+  const place = (
+    track: Course,
+    c: Ghost,
+    obj: T.Group,
+    rig: T.Group,
+    accel: number,
+    suspension?: { roll: number; pitch: number },
+  ) => {
     const p = track.at(c.s)
     obj.position.copy(offset(p, c.u))
     obj.rotation.set(-Math.atan(p.bank), -p.yaw, Math.atan(p.grade), 'YZX')
@@ -332,9 +371,15 @@ export function createCars() {
     for (const part of rig.children) {
       if (!part.name) continue
       if (part.name === 'Coach') {
+        part.rotation.z = clamp(accel * 0.00076, -0.014, 0.012) + (suspension?.pitch ?? 0)
+        part.rotation.x = steer * -0.022 + (suspension?.roll ?? 0)
         part.position.y = bounce
-        part.rotation.z = clamp(accel * 0.00076, -0.014, 0.012)
-        part.rotation.x = steer * -0.022
+        if (suspension) {
+          // Limit compression at the low corners of the wing. Wheels
+          // and the contact shadow stay planted on the road.
+          const dip = Math.abs(part.rotation.z) * 2.65 + Math.abs(part.rotation.x) * 1.13
+          part.position.y = Math.max(bounce, dip - 0.055)
+        }
       } else {
         part.rotation.order = 'YXZ'
         part.rotation.z = -c.dist / 0.398
@@ -378,8 +423,27 @@ export function createCars() {
     lights: Float32Array,
     high: boolean,
     steady: boolean,
+    touch?: Touch | null,
+    opponent?: Car,
   ) {
-    place(track, c, vehicle, playerRig, c.accel)
+    const physical = other?.seat !== undefined
+    const seat = other?.seat === 0 ? 1 : 0
+    paint.value = physical ? seat + 1 : 0
+    rivalPaint.value = 2 - seat
+    ghostRig.visible = !physical
+    solid.visible = otherShade.visible = physical
+    // Load both suspensions from the same physical tick. Steering and
+    // wheel travel stay independent. Never re-start this motion on ACK.
+    let pitch = 0,
+      roll = 0
+    if (physical && !steady && touch && c.ticks >= touch.tick && c.ticks - touch.tick < 33) {
+      const age = (c.ticks - touch.tick) / HZ
+      const force = Math.sin(age * 43) * Math.exp(-age * 15) * clamp(touch.strength / 4.3)
+      roll = force * touch.side * (seat ? -0.054 : 0.054)
+      pitch = force * clamp(c.s - other.s, -1, 1) * (1 - Math.abs(touch.side)) * 0.014
+    }
+    place(track, c, vehicle, playerRig, c.accel, physical ? { roll, pitch } : undefined)
+
     wreck(vehicle, playerRig, c, steady)
     shine.value = high ? 1 : 0
     portal.value.w = 0
@@ -401,6 +465,14 @@ export function createCars() {
     lit.value.set(lights)
     ghost.visible = !!other && Math.abs(other.s - c.s) < 260
     if (other && ghost.visible) {
+      if (physical) {
+        place(track, other, ghost, solid, other.accel ?? 0, { roll: -roll, pitch: -pitch })
+        rivalLamp.value =
+          Math.abs(other.v) < 1 || Math.sign(other.v) * (other.accel ?? 0) < -5 || other.hit ? 4.5 : 0.75
+        if (opponent) wreck(ghost, solid, opponent, steady)
+        else ghost.visible = vehicle.visible
+        return
+      }
       place(track, other, ghost, ghostRig, 0)
       const side = Math.abs(other.u - c.u),
         front = other.s - c.s
@@ -420,6 +492,7 @@ export function createCars() {
     traffic,
     race,
     ghostOpacity: ghostMat.uniforms.alpha,
+    solid,
     drive,
     ready,
     playerRig,

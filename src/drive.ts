@@ -116,7 +116,9 @@ export function start() {
     accel: 0,
   }
 }
-export type Car = ReturnType<typeof start>
+// Bump is a second yaw envelope used only by the shared two-car step.
+// A brush with the other car must not trigger the rail HUD or kill a drift.
+export type Car = ReturnType<typeof start> & { bump?: number }
 export const inReverse = (c: Car) => c.v < 0 || c.s <= GRID_BACK
 // A reversing car still faces down the course. Steering now carries the
 // rear wheels toward the requested side while the nose swings away.
@@ -125,9 +127,12 @@ function rollingYaw(c: Pick<Car, 'v' | 'side' | 'slip'>) {
 }
 // Collision inertia belongs to the contact. Do not keep filtering the
 // driver's next turn through the old collision's angular spring.
-type Rotation = { slowYaw?: number; yawOffset?: number; hit?: number }
+type Rotation = { slowYaw?: number; yawOffset?: number; hit?: number; bump?: number }
 export function visibleOffset(c: Rotation) {
-  return (c.slowYaw ?? 0) + (c.yawOffset ?? 0) * (c.hit === undefined ? 1 : smooth(0, 0.38, c.hit))
+  return (
+    (c.slowYaw ?? 0) +
+    (c.yawOffset ?? 0) * (c.hit === undefined ? 1 : smooth(0, 0.38, Math.max(c.hit, c.bump ?? 0)))
+  )
 }
 export function bodyYaw(c: Pick<Car, 'v' | 'side' | 'slip'> & Rotation) {
   return rollingYaw(c) + visibleOffset(c)
@@ -138,7 +143,8 @@ export function bodyYaw(c: Pick<Car, 'v' | 'side' | 'slip'> & Rotation) {
 export function railLimit(angle: number) {
   return HALF - 1.14 * Math.cos(angle) - 2.38 * Math.abs(Math.sin(angle))
 }
-function rails(c: Car, previous: number, dt: number, keep: boolean) {
+type StepOptions = { deferFinish: boolean; rail: (yaw: number, side: number) => number }
+function rails(c: Car, previous: number, dt: number, keep: boolean, options?: StepOptions) {
   const speed = Math.abs(c.v)
   const rolling = rollingYaw(c) + c.slowYaw
   let yaw = rolling
@@ -152,7 +158,7 @@ function rails(c: Car, previous: number, dt: number, keep: boolean) {
     c.spin *= Math.min(1, speed * 2)
     yaw = previous + c.spin * dt
   }
-  const bound = railLimit(yaw)
+  const bound = options ? options.rail(yaw, Math.sign(c.u)) : railLimit(yaw)
   if (Math.abs(c.u) >= bound) {
     const sign = Math.sign(c.u)
     const sin = Math.sin(yaw)
@@ -239,7 +245,13 @@ function cornerBoost(
   c.chargeUntil = c.ticks + DRIFT_EXIT_TICKS
 }
 
-export function tick(c: Car, t: Course, input: Input, handling: Handling = HANDLING) {
+export function tick(
+  c: Car,
+  t: Course,
+  input: Input,
+  handling: Handling = HANDLING,
+  options?: StepOptions,
+) {
   const capacity = handling >= 11 ? TANK : 2
   if (c.finish || c.ticks >= MAX_TICKS) return
   if (c.respawnAt) {
@@ -493,7 +505,7 @@ export function tick(c: Car, t: Course, input: Input, handling: Handling = HANDL
     c.slowYaw = difference - clamp(difference, -travel, travel)
   }
   if (physical) {
-    rails(c, heading, dt, handling >= 11 && c.nitroActive)
+    rails(c, heading, dt, handling >= 11 && c.nitroActive, options)
     // At parking speed the final contact angle becomes part of the
     // steering arc. It must not vanish as the impact animation expires.
     if (handling >= 5 && c.yawOffset && Math.abs(c.v) < 12) {
@@ -600,8 +612,14 @@ export function tick(c: Car, t: Course, input: Input, handling: Handling = HANDL
   if (c.s < c.safe) c.safe = Math.max(0, Math.floor(c.s / 90) * 90)
   if (c.s < t.length && c.s >= c.safe + 90 && Math.abs(c.u) < 5.9 && c.clean > 0.65)
     c.safe = Math.floor(c.s / 90) * 90
-  if (c.s >= t.length) {
-    c.finish = Math.round(1000 * dt * (c.ticks - 1 + (t.length - old) / (c.s - old)))
+  if (!options?.deferFinish) crossLine(c, t, old)
+}
+
+// A wheel-to-wheel push can move either car across the beam within this
+// step. Solo still tests immediately after the original integration.
+export function crossLine(c: Car, t: Course, old: number) {
+  if (!c.finish && c.s >= t.length) {
+    c.finish = Math.round(1000 * DT * (c.ticks - 1 + (t.length - old) / (c.s - old)))
     c.s = t.length
   }
 }
@@ -646,4 +664,27 @@ export function wreckTravel(c: Car, player: boolean) {
 
 export function strikeRate(age: number) {
   return age >= 0 && age < 0.34 ? 0.32 + 0.68 * smooth(0.045, 0.34, age) : 1
+}
+
+// Impact normal is expressed in the attacker's forward and lateral axes.
+export function knockdown(
+  attacker: Car,
+  victim: Car,
+  forward: number,
+  lateral: number,
+  closing: number,
+  modern = true,
+) {
+  victim.wreckSpeed = Math.max(0, victim.v * 0.48 + attacker.v * 0.52)
+  victim.wreckAt = victim.bumpAt = victim.ticks
+  victim.respawnAt = victim.ticks + 5 * HZ
+  victim.bumpSide = -lateral
+  victim.bumpEnd = -forward
+  victim.hits++
+  victim.bumpPower = modern ? clamp(closing / 28, 0.36, 1) : 1
+  victim.v = victim.side = victim.slip = victim.boost = victim.charge = victim.hit = victim.impact = 0
+  victim.nitroActive = victim.perfect = victim.onRail = false
+  attacker.knockdowns++
+  attacker.scoredAt = attacker.ticks
+  attacker.v *= 0.965
 }

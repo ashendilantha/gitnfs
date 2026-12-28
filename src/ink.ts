@@ -36,7 +36,8 @@ export function drawInk(g: CanvasRenderingContext2D, world: World, st: Status, w
   const bumpAge = c.ticks - c.bumpAt
   const hit = rail ? c.impact : c.respawnAt ? 0 : c.bumpPower * smooth(14, 0, bumpAge)
   const speed = st.outro ? exit : Math.max(dive, 0.63 * rush, 0.29 * push, boost)
-  if (!speed && !hit && !c.charge && !rail) return
+  const rival = world.traffic?.car
+  if (!rival?.boost && !speed && !hit && !c.charge && !rail) return
   g.save()
   function slash(x: number, y: number, dx: number, dy: number, width: number, color: string) {
     const norm = width / Math.max(0.1, Math.hypot(dx, dy)),
@@ -95,7 +96,7 @@ export function drawInk(g: CanvasRenderingContext2D, world: World, st: Status, w
       )
     }
   }
-  const fuel = c.perfect ? '#ffc832' : c.nitroActive ? cyan : lime
+
   if (c.nitroActive && boost) {
     for (const side of [-1, 1]) {
       for (let i = 0; i < 13; i++) {
@@ -118,7 +119,16 @@ export function drawInk(g: CanvasRenderingContext2D, world: World, st: Status, w
     g.restore()
     return
   }
-  if (boost && !st.outro) {
+  if (rival && rival.boost && rival.s > c.s + 2 && rival.s < c.s + 65 && world.cars.ghost.visible) {
+    ribbons(
+      rival,
+      smooth(0, 0.34, rival.boost) * smooth(65, 30, rival.s - c.s),
+      smooth(0.44, 0, (rival.ticks - rival.firedAt) / HZ),
+    )
+  }
+  if (boost) ribbons(c, boost, kick)
+  function ribbons(c: Status['car'], boost: number, kick: number) {
+    const fuel = c.perfect ? '#ffc832' : c.nitroActive ? cyan : lime
     // Project both edges of each torn ribbon through the live race lens.
     const p = world.track.at(c.s),
       angle = bodyYaw(c),
@@ -157,6 +167,7 @@ export function drawInk(g: CanvasRenderingContext2D, world: World, st: Status, w
               ),
             )
             .project(world.camera)
+          if (point.z >= 1 || point.z < -1) return
           g.lineTo(((1 + point.x) * w) / 2, ((1 - point.y) * h) / 2)
         }
         g.closePath()
